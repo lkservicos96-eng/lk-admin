@@ -680,7 +680,15 @@
                                 <input type="checkbox" id="checkBuscarProcessos" checked>
                                 <span>Buscar processos judiciais</span>
                             </label>
+                            <label class="checkbox-item">
+                                <input type="checkbox" id="checkOcultarExportadas" checked>
+                                <span>Ocultar empresas já exportadas</span>
+                            </label>
                         </div>
+                        <p class="help-text">
+                            <span id="contadorExportadas">0</span> empresas já exportadas —
+                            <a href="#" onclick="limparExportadas(); return false;">limpar lista</a>
+                        </p>
                     </div>
 
                     <button type="submit" id="btnBuscar" class="btn-primary">
@@ -766,6 +774,56 @@
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+
+            // Marca as empresas exportadas para não aparecerem nas próximas buscas
+            const novas = marcarComoExportadas(ultimosResultados);
+            if (novas > 0) {
+                alert(`${novas} empresa(s) marcada(s) como exportada(s).\nElas não vão aparecer nas próximas buscas (enquanto a opção "Ocultar empresas já exportadas" estiver marcada).`);
+            }
+        }
+
+        // ===== CONTROLE DE EMPRESAS JÁ EXPORTADAS (salvo no navegador) =====
+        const CHAVE_EXPORTADAS = 'lk_admin_cnpjs_exportados';
+
+        function limparCnpj(cnpj) {
+            return (cnpj || '').replace(/\D/g, '');
+        }
+
+        function getExportadas() {
+            try {
+                return new Set(JSON.parse(localStorage.getItem(CHAVE_EXPORTADAS) || '[]'));
+            } catch (e) {
+                return new Set();
+            }
+        }
+
+        function salvarExportadas(conjunto) {
+            localStorage.setItem(CHAVE_EXPORTADAS, JSON.stringify(Array.from(conjunto)));
+            atualizarContadorExportadas();
+        }
+
+        function marcarComoExportadas(empresas) {
+            const conjunto = getExportadas();
+            const antes = conjunto.size;
+            (empresas || []).forEach(e => {
+                const c = limparCnpj(e.cnpj);
+                if (c) conjunto.add(c);
+            });
+            salvarExportadas(conjunto);
+            return conjunto.size - antes;
+        }
+
+        function limparExportadas() {
+            const total = getExportadas().size;
+            if (!total) { alert('Nenhuma empresa marcada como exportada.'); return; }
+            if (!confirm(`Limpar a lista de ${total} empresa(s) já exportada(s)?\nElas voltarão a aparecer nas buscas.`)) return;
+            localStorage.removeItem(CHAVE_EXPORTADAS);
+            atualizarContadorExportadas();
+        }
+
+        function atualizarContadorExportadas() {
+            const el = document.getElementById('contadorExportadas');
+            if (el) el.textContent = getExportadas().size;
         }
 
         // Mostrar estatísticas
@@ -812,6 +870,7 @@
         }
 
         function init() {
+            atualizarContadorExportadas();
             const estSelect = document.getElementById('estadoSelect');
             ESTADOS.forEach(e => {
                 const op = document.createElement('option');
@@ -886,18 +945,33 @@
                 const res = await fetch('/api/buscar', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ramo, estados, cidades, portes, min_processos: minProcessos, apenas_com_processos: apenasComProcessos, buscar_processos: buscarProcessos})
+                    body: JSON.stringify({ramo, estados, cidades, portes, min_processos: minProcessos, apenas_com_processos: apenasComProcessos, buscar_processos: buscarProcessos,
+                        excluir_cnpjs: document.getElementById('checkOcultarExportadas').checked ? Array.from(getExportadas()) : []})
                 });
                 const data = await res.json();
                 if(data.sucesso) {
                     badge.className = 'status-badge status-success';
                     badge.textContent = 'Busca concluída';
                     document.getElementById('resultsCount').style.display = 'block';
-                    document.getElementById('totalEmpresas').textContent = data.total;
+                    let resultados = data.resultados || [];
+                    const avisos = data.avisos || [];
+
+                    // Remove empresas já exportadas anteriormente
+                    if (document.getElementById('checkOcultarExportadas').checked) {
+                        const exportadas = getExportadas();
+                        const antes = resultados.length;
+                        resultados = resultados.filter(e => !exportadas.has(limparCnpj(e.cnpj)));
+                        const ocultas = antes - resultados.length;
+                        if (ocultas > 0) {
+                            avisos.unshift(`${ocultas} empresa(s) já exportada(s) foram ocultadas. Desmarque "Ocultar empresas já exportadas" para ver todas.`);
+                        }
+                    }
+
+                    document.getElementById('totalEmpresas').textContent = resultados.length;
                     document.getElementById('actionButtons').style.display = 'flex';
-                    ultimosResultados = data.resultados;
-                    mostrarEstatisticas(data.resultados);
-                    showResults(data.resultados, data.avisos || []);
+                    ultimosResultados = resultados;
+                    mostrarEstatisticas(resultados);
+                    showResults(resultados, avisos);
                 } else {
                     throw new Error(data.erro || 'Erro desconhecido');
                 }
