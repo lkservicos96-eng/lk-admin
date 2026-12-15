@@ -43,6 +43,8 @@ class BuscadorCNPJA:
         self.base_url = 'https://api.cnpja.com'
         self.headers = {'Authorization': self.api_key}
         self.avisos = []  # Avisos coletados durante a busca (o servidor lê)
+        self.paginas_consultadas = 0  # Quantas páginas a última busca usou
+        self.tem_mais_paginas = False  # A API ainda tinha mais páginas?
         self._cache_arquivo = 'config_filtros_api.json'
         self._cache = self._carregar_cache()
 
@@ -146,7 +148,8 @@ class BuscadorCNPJA:
 
     def buscar_por_filtros(self, cnae_ids: List[str] = None, uf: str = None,
                            cidades: List[str] = None, portes: List[str] = None,
-                           limite: int = 100, paginas: int = 1) -> List[Dict]:
+                           limite: int = 100, paginas: int = 1,
+                           meta_novos: int = None, aceitar=None) -> List[Dict]:
         """
         Pesquisa estabelecimentos via GET /office com filtros estruturados.
         Autodetecta os nomes corretos dos filtros de cidade e CNAE (testa candidatos).
@@ -157,7 +160,10 @@ class BuscadorCNPJA:
             cidades: Nomes de cidades (ex: ['Americana', 'Campinas'])
             portes: ['ME', 'EPP'] -> company.size.id.in=1,3
             limite: Registros por página (max 1000)
-            paginas: Quantas páginas buscar (cada página custa créditos!)
+            paginas: Quantas páginas buscar no máximo (cada página custa créditos!)
+            meta_novos: Para de paginar quando juntar esse número de registros "novos"
+            aceitar: Função (registro) -> bool que diz se o registro conta como novo
+                     (ex: CNPJ ainda não exportado)
 
         Returns:
             Lista de estabelecimentos no formato cru da API
@@ -242,8 +248,26 @@ class BuscadorCNPJA:
             token = data.get('next')
 
         # --- Paginação (páginas 2+) ---
+        # Com meta_novos + aceitar: para assim que juntar registros novos suficientes
+        # (ex: pulando empresas já exportadas), sem passar do limite de páginas.
+        def contar_novos(lote):
+            if not aceitar:
+                return len(lote)
+            total = 0
+            for r in lote:
+                try:
+                    if aceitar(r):
+                        total += 1
+                except Exception:
+                    total += 1
+            return total
+
+        novos = contar_novos(registros)
+        self.paginas_consultadas = 1
         for pagina in range(2, paginas + 1):
             if not token:
+                break
+            if meta_novos and novos >= meta_novos:
                 break
             params = dict(filtros_base)
             params['token'] = token
@@ -252,10 +276,13 @@ class BuscadorCNPJA:
                 break
             lote = data.get('records', [])
             registros.extend(lote)
-            print(f"   Página {pagina}: {len(lote)} registros")
+            novos += contar_novos(lote)
+            self.paginas_consultadas = pagina
+            print(f"   Página {pagina}: {len(lote)} registros ({novos} novos até agora)")
             token = data.get('next')
             time.sleep(0.3)
 
+        self.tem_mais_paginas = bool(token)
         return registros
 
     def consultar_cnpj(self, cnpj: str) -> Optional[Dict]:

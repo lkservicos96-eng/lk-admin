@@ -196,6 +196,13 @@ def buscar_empresas():
         apenas_com_processos = dados.get('apenas_com_processos', True)
         buscar_processos = dados.get('buscar_processos', True)
 
+        # CNPJs já exportados (enviados pela página) — serão pulados na busca
+        excluir_cnpjs = {''.join(ch for ch in str(c) if ch.isdigit())
+                         for c in (dados.get('excluir_cnpjs') or [])}
+        excluir_cnpjs.discard('')
+        MAX_PAGINAS = 5   # limite de páginas da API por estado/busca (cada página custa créditos)
+        META_NOVOS = 100  # quantas empresas novas tentar trazer por estado
+
         # Verifica se a chave da API está configurada
         api_key = os.environ.get('CNPJA_API_KEY', '')
         modo_real = bool(api_key)
@@ -226,6 +233,11 @@ def buscar_empresas():
                 else:
                     avisos.append(f"Ramo '{ramo}' ainda não está mapeado para CNAEs — buscando sem filtro de atividade")
 
+            def cnpj_limpo_de(reg):
+                emp_tmp = buscador.normalizar_empresa(reg, ramo_buscado=ramo)
+                return ''.join(ch for ch in str(emp_tmp.get('cnpj') or '') if ch.isdigit())
+
+            total_puladas = 0
             for estado in estados:
                 print(f"📍 Pesquisando estabelecimentos em {estado}...")
                 registros = buscador.buscar_por_filtros(
@@ -234,16 +246,38 @@ def buscar_empresas():
                     cidades=cidades if cidades else None,
                     portes=portes,
                     limite=100,
-                    paginas=1  # cada página custa créditos; começa com 1
+                    # Sem exportadas: 1 página. Com exportadas: avança páginas até achar novas.
+                    paginas=MAX_PAGINAS if excluir_cnpjs else 1,
+                    meta_novos=META_NOVOS if excluir_cnpjs else None,
+                    aceitar=(lambda r: cnpj_limpo_de(r) not in excluir_cnpjs) if excluir_cnpjs else None
                 )
-                print(f"   {len(registros)} registros recebidos em {estado}")
+                print(f"   {len(registros)} registros recebidos em {estado} "
+                      f"({buscador.paginas_consultadas} página(s))")
 
+                novos_estado = 0
                 for reg in registros:
                     emp = buscador.normalizar_empresa(reg, ramo_buscado=ramo)
+                    # Pula empresas já exportadas
+                    if excluir_cnpjs and ''.join(ch for ch in str(emp.get('cnpj') or '') if ch.isdigit()) in excluir_cnpjs:
+                        total_puladas += 1
+                        continue
                     # Filtro de porte (garante ME/EPP mesmo se a API não filtrar)
                     if emp['porte'] and emp['porte'] not in portes:
                         continue
                     empresas_encontradas.append(emp)
+                    novos_estado += 1
+
+                if excluir_cnpjs and novos_estado < META_NOVOS:
+                    if buscador.tem_mais_paginas:
+                        avisos.append(
+                            f"{estado}: limite de {MAX_PAGINAS} páginas por busca atingido — vieram {novos_estado} empresa(s) nova(s). "
+                            f"Para achar mais, filtre por cidade ou limpe parte da lista de exportadas."
+                        )
+                    elif registros:
+                        avisos.append(f"{estado}: não há mais empresas novas com esses filtros — vieram {novos_estado}.")
+
+            if total_puladas:
+                avisos.insert(0, f"{total_puladas} empresa(s) já exportada(s) foram puladas.")
 
             # Coleta avisos do buscador (ex: cidade indisponível, CNAE rejeitado)
             avisos.extend(getattr(buscador, 'avisos', []))
